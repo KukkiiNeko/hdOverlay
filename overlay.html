@@ -370,6 +370,7 @@
 
 const P = new URLSearchParams(location.search);
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+const cleanApi = u => /^https:\/\/[^\s"'<>]+$/i.test(String(u || "").trim()) ? String(u).trim().replace(/\/+$/, "").replace(/\/op$/, "") : "";
 const layout = ["bar", "counter", "ticker"].includes(P.get("layout")) ? P.get("layout") : "card";
 const POS = ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"]; // oben/Mitte/unten × links/Mitte/rechts
 const CFG = {
@@ -398,6 +399,7 @@ const CFG = {
   brief: clamp(Number(P.get("brief")) || 20, 5, 300),     // Anzeigedauer des Briefings (Karte), Sekunden
   briefh: clamp(Number(P.get("briefh")) || 220, 80, 800), // Maximalhöhe des Briefings (Karte), px
   contact: P.get("contact") || "hd2-stream-overlay",
+  opapi: cleanApi(P.get("opapi")), // eigener Order-Vermittler (Cloudflare Worker), sonst aus der Orders-Datei
   pulse: P.get("pulse") !== "0",
 };
 
@@ -550,12 +552,15 @@ async function loadMajorOrders() {
   }));
 }
 
-// Melchior-Orders: öffentlicher JSON-Endpunkt von hd2clans.com (CORS offen, Antworten ~60 s gecached).
-// Nicht offiziell dokumentiert – kann sich ändern. Bitte nicht öfter als alle 60 s abfragen.
+// Melchior-Orders: hd2clans.com hat seinen JSON-Endpunkt abgeschaltet (antwortet nur noch „available:false").
+// Deshalb liest ein eigener Vermittler (worker/hd2clans-worker.js, Cloudflare Worker) die öffentliche
+// Order-Seite aus und liefert dasselbe JSON. Adresse: Link-Parameter „opapi" oder „opapi" in der Orders-Datei.
 const HD2CLANS = "https://hd2clans.com/api/public/operation/";
+let remoteOpApi = "";
 async function loadOperation(code, clan) {
-  const op = await getJSON(HD2CLANS + encodeURIComponent(code), {}, "hd2clans");
-  if (op.available === false) throw new Error(`Order ${code} nicht gefunden`);
+  const base = CFG.opapi || remoteOpApi;
+  const op = await getJSON(base ? `${base}/op/${encodeURIComponent(code)}` : HD2CLANS + encodeURIComponent(code), {}, base ? "Order-Vermittler" : "hd2clans");
+  if (op.available === false) throw new Error(op.error || (base ? `Order ${code} nicht gefunden` : "hd2clans liefert keine Order-Daten mehr – Order-Vermittler einrichten (README)"));
   return [opToOrder(op, code, clan)];
 }
 const utc = t => t ? new Date(String(t).replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? "" : "Z")) : null;
@@ -563,7 +568,7 @@ function opToOrder(op, code, clan) {
   const type = (op.order_type || "").toUpperCase();
   const badge = type === "AO" ? T.ao : type === "CO" ? T.co : type === "SO" ? T.so : T.order;
   const st = (op.status || "").toLowerCase();
-  const closed = !!op.is_closed || /complet|closed|ended|expired|inactive/.test(st);
+  const closed = !!op.is_closed || /complet|conclud|closed|ended|expired|inactive|fail/.test(st);
   const pending = st === "pending";
   const metrics = Object.keys(op.metrics || {}).sort().map(k => ({ key: k, ...op.metrics[k] }));
   const rows = metrics.map(m => {
@@ -754,6 +759,7 @@ async function loadRemoteConfig() {
     const r = await fetch(url, { cache: "no-store" });
     if (!r.ok) throw new Error(`Orders-Datei ${r.status}`);
     const j = await r.json();
+    remoteOpApi = cleanApi(j.opapi);
     // Planeten-Karte liest "planets" (Liste) bzw. das ältere "planet" (einzeln)
     const specs = (Array.isArray(j.planets) ? j.planets : j.planet != null ? [j.planet] : []).map(String).filter(x => PSPEC_RE.test(x));
     const list = CFG.card === "planet"
@@ -1386,6 +1392,8 @@ function startSetup() {
             <select id="c-lang"><option value="de">Deutsch</option><option value="en">English</option></select></div>
           <div class="field"><label>Kontakt für die API</label><input type="text" id="c-contact" placeholder="z. B. Discord-Name"></div>
         </div>
+        <div class="field"><label>Order-Vermittler für Melchior-Orders (Worker-Adresse)</label><input type="text" id="c-opapi" placeholder="https://hd2-orders.dein-name.workers.dev"></div>
+        <p class="hint">Nötig, seit hd2clans.com keine Order-Daten mehr direkt liefert – Einrichtung siehe README. Wird beim Speichern auch in die Orders-Datei geschrieben, der Link beim Streamer muss dann nicht geändert werden.</p>
       </div>
     </div>
     <div style="position:sticky;top:16px">
@@ -1437,6 +1445,7 @@ function startSetup() {
     $("c-pulse").checked = q.get("pulse") !== "0";
     if (withSources) {
       if (q.get("contact")) $("c-contact").value = q.get("contact");
+      if (q.get("opapi")) $("c-opapi").value = q.get("opapi");
       $("c-demo").checked = q.get("demo") === "1";
       if (q.has("config")) { $("c-usefile").checked = true; $("c-file").value = q.get("config"); }
       const list = (q.get("sources") || "").split(",").map(x => x.trim()).filter(x => SRC_RE.test(x));
@@ -1625,6 +1634,7 @@ function startSetup() {
     if ($("c-briefing").value === "alt" && +$("c-briefh").value !== 220) p.set("briefh", $("c-briefh").value);
     if ($("c-lang").value !== "de") p.set("lang", $("c-lang").value);
     if ($("c-contact").value.trim()) p.set("contact", $("c-contact").value.trim());
+    if (cleanApi($("c-opapi").value)) p.set("opapi", cleanApi($("c-opapi").value));
     if (!$("c-pulse").checked) p.set("pulse", "0");
     $("o-scale").textContent = $("c-scale").value + " %";
     $("o-mx").textContent = $("c-pos").value[1] === "c" ? "– (Mitte)" : $("c-mx").value + " px";
@@ -1638,7 +1648,7 @@ function startSetup() {
     const url = base + "?" + p.toString();
     // OBS-Link: im Datei-Modus statt der Liste die Datei (Link bleibt bei Änderungen gleich)
     const obs = new URLSearchParams(p);
-    if ($("c-usefile").checked) { obs.delete("sources"); obs.set("config", $("c-file").value.trim() || "orders.json"); }
+    if ($("c-usefile").checked) { obs.delete("sources"); obs.delete("opapi"); obs.set("config", $("c-file").value.trim() || "orders.json"); }
     $("out").value = base + "?" + obs.toString();
     try { localStorage.setItem(lastKey(), obs.toString() + ($("c-usefile").checked ? "&sources=" + encodeURIComponent(src.join(",")) : "")); } catch (e) {}
     $("filebox").hidden = !$("c-usefile").checked;
@@ -1651,7 +1661,7 @@ function startSetup() {
   function fitPreview() { $("prev").style.transform = `scale(${$("prevbox").clientWidth / 1920})`; }
   new ResizeObserver(fitPreview).observe($("prevbox"));
   document.querySelectorAll(".cfg input, .cfg select").forEach(x => {
-    x.addEventListener("input", () => update(x.closest(".panel") && !["c-mo", "c-demo", "c-checker", "c-contact", "c-lang", "c-pulse", "c-usefile", "c-repo", "c-file", "c-token", "c-remember", "c-pname", "c-import"].includes(x.id)));
+    x.addEventListener("input", () => update(x.closest(".panel") && !["c-mo", "c-demo", "c-checker", "c-contact", "c-opapi", "c-lang", "c-pulse", "c-usefile", "c-repo", "c-file", "c-token", "c-remember", "c-pname", "c-import"].includes(x.id)));
   });
   $("copy").onclick = async () => {
     try { await navigator.clipboard.writeText($("out").value); } catch (e) { $("out").select(); document.execCommand("copy"); }
@@ -1709,6 +1719,7 @@ function startSetup() {
     fstatus("Lade …");
     try {
       const { data } = await ghGet();
+      if (data && cleanApi(data.opapi) && !cleanApi($("c-opapi").value)) { $("c-opapi").value = cleanApi(data.opapi); try { localStorage.setItem("hd2-opapi", $("c-opapi").value); } catch (e) {} }
       if (isPlanet()) {
         const specs = data ? (Array.isArray(data.planets) ? data.planets : data.planet != null ? [data.planet] : []).map(String).filter(x => PSPEC_RE.test(x)) : [];
         if (!specs.length) { fstatus("In der Datei ist noch kein Planet eingetragen – wählen und speichern.", "warn"); savedList = []; return; }
@@ -1737,6 +1748,7 @@ function startSetup() {
         const next = Object.assign({}, data && typeof data === "object" ? data : {});
         if (isPlanet()) { next.planets = list.map(x => x.slice(7)); delete next.planet; if (!Array.isArray(next.sources)) next.sources = ["mo"]; }
         else next.sources = list;
+        if (cleanApi($("c-opapi").value)) next.opapi = cleanApi($("c-opapi").value);
         const content = b64enc(JSON.stringify(next, null, 2) + "\n");
         const body = { message: (isPlanet() ? "Planet aktualisiert: " : "Orders aktualisiert: ") + list.join(", "), content };
         if (sha) body.sha = sha;
@@ -1756,6 +1768,8 @@ function startSetup() {
 
   try { const c = localStorage.getItem("hd2-contact"); if (c) $("c-contact").value = c; } catch (e) {}
   $("c-contact").addEventListener("change", () => { try { localStorage.setItem("hd2-contact", $("c-contact").value.trim()); } catch (e) {} });
+  try { const o = localStorage.getItem("hd2-opapi"); if (o) $("c-opapi").value = o; } catch (e) {}
+  $("c-opapi").addEventListener("change", () => { try { localStorage.setItem("hd2-opapi", cleanApi($("c-opapi").value)); } catch (e) {} update(true); });
   let lastSaved = null;
   try { if (localStorage.getItem("hd2-lastcard") === "planet") $("c-card").value = "planet"; lastSaved = localStorage.getItem(lastKey()); } catch (e) {}
   setPlanetSpecs(["auto"]);
