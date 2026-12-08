@@ -95,9 +95,8 @@
   .brief-win { max-height: var(--briefh, 220px); overflow: hidden; margin-top: 6px; transform: translateZ(0);
     mask-image: linear-gradient(#000 0, #000 82%, transparent); -webkit-mask-image: linear-gradient(#000 0, #000 82%, transparent); }
   .brief-win.fits { mask-image: none; -webkit-mask-image: none; }
-  .brief { font-size: 19px; line-height: 1.45; white-space: pre-line; padding-bottom: 28px;
+  .brief { font-size: 19px; line-height: 1.45; white-space: pre-line;
     will-change: transform; transform: translate3d(0,0,0); backface-visibility: hidden; }
-  .brief-win.fits .brief { padding-bottom: 0; }
   .rows { margin-top: 12px; display: grid; gap: 12px; }
   .body > .rows:first-child, .body > .subtitle:first-child { margin-top: 0; }
   .row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
@@ -1008,8 +1007,9 @@ function startTicker() {
 function startBriefScroll(durMs) {
   const win = el.full.querySelector(".brief-win"), txt = el.full.querySelector(".brief");
   if (!win || !txt) return;
-  const dist = Math.ceil(txt.scrollHeight - win.clientHeight);
+  let dist = Math.ceil(txt.scrollHeight - win.clientHeight);
   if (dist <= 4) { win.classList.add("fits"); return; }
+  dist += 28; // etwas über das Ende hinaus, damit die letzte Zeile aus dem Ausblend-Verlauf kommt (ohne die Box zu vergrößern)
   const lh = parseFloat(getComputedStyle(txt).lineHeight) || 27;
   const page = Math.max(lh, Math.floor(win.clientHeight * 0.7 / lh) * lh); // ~70 % der Höhe, ganze Zeilen
   const stops = [0];
