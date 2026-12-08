@@ -4,5 +4,6 @@
   ],
   "planets": [
     "mo"
-  ]
+  ],
+  "opapi": "https://hdoverlay-worker.mewmew2308.workers.dev"
 }
