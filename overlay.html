@@ -812,7 +812,7 @@ function fresh(v) {
 }
 
 /* ------------------------------ Rendern ------------------------------ */
-let el = {}, current = null, shownKey = "", headEnds = null, headApprox = false, headStatus = null;
+let el = {}, current = null, shownKey = "", preRendered = false, headEnds = null, headApprox = false, headStatus = null;
 
 // Richtung der Einklapp-Leiste: Mitte links/rechts senkrecht (Orders untereinander),
 // sonst waagerecht am oberen bzw. unteren Rand (Orders nebeneinander)
@@ -1036,13 +1036,23 @@ async function showView(v) {
   setHead(o);
   setDots(v);
   const key = `${v.src}|${v.idx}|${v.phase}`;
-  if (key !== shownKey || v.phase === "brief") {
+  if (key !== shownKey || (v.phase === "brief" && !preRendered)) {
     if (shownKey) { el.full.classList.add("fade"); await sleep(350); }
+    // Höhe weich anpassen, solange der Inhalt ausgeblendet ist – sonst bleibt kurz eine
+    // zu große/kleine leere Box stehen und springt dann auf die neue Höhe
+    const h0 = el.full.offsetHeight;
     el.full.innerHTML = fullHTML(v, o);
     shownKey = key;
+    const h1 = el.full.offsetHeight;
+    if (h0 && h1 && Math.abs(h0 - h1) > 2 && !el.card.hidden) {
+      el.full.style.overflow = "hidden";
+      await el.full.animate([{ height: h0 + "px" }, { height: h1 + "px" }], { duration: 320, easing: "cubic-bezier(.4,0,.2,1)" }).finished;
+      el.full.style.overflow = "";
+    }
     el.full.classList.remove("fade");
     growFills(el.full);
-  } // gleiche Ansicht: nichts neu aufbauen – neue Daten kommen über refreshAll -> patchCurrent
+  }
+  preRendered = false; // gleiche Ansicht: nichts neu aufbauen – neue Daten kommen über refreshAll -> patchCurrent
   let dur = CFG.rotate * 1000;
   if (v.phase === "brief") {
     if (layout === "bar") dur = Math.max(4000, startTicker()); // Lauftext läuft einmal komplett durch
@@ -1120,6 +1130,7 @@ async function runLoop() {
         el.full.innerHTML = fullHTML(vs[0], fresh(vs[0]));
         growFills(el.full);
         shownKey = `${vs[0].src}|${vs[0].idx}|${vs[0].phase}`;
+        preRendered = true; // beim Aufklappen schon sichtbar: nicht gleich noch einmal aus- und einblenden
       }
       if (layout === "card") await foldCard(false);
       else { el.card.classList.remove("collapsed"); el.card.style.removeProperty("--cw"); await sleep(250); }
