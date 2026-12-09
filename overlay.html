@@ -98,6 +98,9 @@
   .brief { font-size: 19px; line-height: 1.45; white-space: pre-line;
     will-change: transform; transform: translate3d(0,0,0); backface-visibility: hidden; }
   .rows { margin-top: 12px; display: grid; gap: 12px; }
+  .anyof { margin-top: 10px; font-size: 15px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+  .anyof + .rows { margin-top: 8px; }
+  .rows.any-met .row:not(.done) { opacity: .5; }
   .body > .rows:first-child, .body > .subtitle:first-child { margin-top: 0; }
   .row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   .row-label { font-weight: 600; font-size: 17px; line-height: 1.25; }
@@ -411,7 +414,7 @@ const I18N = {
     liberated: "befreit", ended: "Beendet", signed: "Helldiver", clans: "Clans", reports: "Reports",
     players: "Spieler online", noOrders: "Aktuell keine aktive Major Order", loading: "Lade Daten …",
     stale: "Daten veraltet", noConn: "Keine Verbindung", pending: "Startet bald", orders: "Aktive Orders", planet: "Planet", pLib: "Befreiung", pDefense: "Verteidigung", pHeld: "Gesichert",
-    pPlayers: "Helldiver hier", pHeldOrder: "Gehalten · Order-Ziel", pHeldShort: "✔ gehalten", pRate: "Tempo", pRateWait: "Tempo wird ermittelt", pEta: "bis befreit", pEtaDef: "bis verteidigt", pTooSlow: "zu langsam",
+    pPlayers: "Helldiver hier", pHeldOrder: "Gehalten · Order-Ziel", pHeldShort: "✔ gehalten", held: "gehalten", anyOf: n => `Eine von ${n} Aufgaben genügt`, anyDone: "✔ erfüllt", anyDoneLbl: (d, n) => `${d} von ${n} erfüllt – eine genügt`, pRate: "Tempo", pRateWait: "Tempo wird ermittelt", pEta: "bis befreit", pEtaDef: "bis verteidigt", pTooSlow: "zu langsam",
     pRegen: "Regeneration", pSuccess: "Erfolgsquote", noPlanet: "Kein aktiver Planet gefunden", sop: "Strategic Opportunity", minor: "Minor Order", remaining: "Restzeit", status: "Status", running: "Läuft", notTop: "Euer Clan nicht in den Top 5", briefing: "BRIEFING", d: "T", h: "Std", m: "Min",
   },
   en: {
@@ -422,7 +425,7 @@ const I18N = {
     liberated: "liberated", ended: "Ended", signed: "Helldivers", clans: "Clans", reports: "Reports",
     players: "players online", noOrders: "No active Major Order right now", loading: "Loading …",
     stale: "Data stale", noConn: "No connection", pending: "Starting soon", orders: "Active orders", planet: "Planet", pLib: "Liberation", pDefense: "Defense", pHeld: "Secured",
-    pPlayers: "Helldivers here", pHeldOrder: "Held · order target", pHeldShort: "✔ held", pRate: "Rate", pRateWait: "Measuring rate", pEta: "to liberation", pEtaDef: "to defended", pTooSlow: "too slow",
+    pPlayers: "Helldivers here", pHeldOrder: "Held · order target", pHeldShort: "✔ held", held: "held", anyOf: n => `Any one of ${n} tasks is enough`, anyDone: "✔ complete", anyDoneLbl: (d, n) => `${d} of ${n} done – one is enough`, pRate: "Rate", pRateWait: "Measuring rate", pEta: "to liberation", pEtaDef: "to defended", pTooSlow: "too slow",
     pRegen: "Regeneration", pSuccess: "Success rate", noPlanet: "No active planet found", sop: "Strategic Opportunity", minor: "Minor Order", remaining: "Time left", status: "Status", running: "Running", notTop: "Your clan is not in the top 5", briefing: "BRIEFING", d: "d", h: "h", m: "m",
   },
 };
@@ -497,7 +500,7 @@ function moTaskRow(task, prog, planets) {
     case 12: return numRow(`${T.defend}: ${goal ? fmt(goal) + " " + T.defenses : ""}${where}`, prog, goal);
     case 11: case 13: {
       const label = `${task.type === 11 ? T.liberate : T.hold}: ${pName || "Planet " + pIdx}`;
-      if (prog >= 1) return { label, value: T.liberated, pct: 100, done: true };
+      if (prog >= 1) return { label, value: task.type === 13 ? T.held : T.liberated, pct: 100, done: true };
       let pct = null;
       if (planet && planet.maxHealth) {
         const src = planet.event && planet.event.maxHealth ? planet.event : planet;
@@ -534,6 +537,14 @@ function assignmentKind(rawTitle) {
 }
 const nameOf = o => o.title || o.badge;
 
+// „Eine von mehreren Aufgaben genügt": steht so im Briefing (z. B. „Hold one of the three planets").
+// Die API kennzeichnet das nicht eindeutig; Flag 2 zusammen mit lauter gleichartigen Planeten-Aufgaben gilt als Hinweis.
+function isAnyOf(a) {
+  const t = a.tasks || [];
+  if (t.length < 2) return false;
+  if (/\b(one|any|either) of\b|\beine[rs]?\s+(der|von)\b|\bnur eine\b/i.test(`${a.briefing || ""} ${a.description || ""}`)) return true;
+  return !!(a.flags & 2) && t.every(x => x.type === t[0].type && [11, 13].includes(x.type));
+}
 async function loadMajorOrders() {
   const list = await hdApi("/api/v1/assignments");
   const needsPlanets = list.some(a => (a.tasks || []).some(t => (t.valueTypes || []).includes(12)));
@@ -544,6 +555,7 @@ async function loadMajorOrders() {
   if (!list.length) return [{ badge: T.mo, title: T.noOrders, rows: [], foot: [] }];
   return list.map(a => ({
     ...assignmentKind(a.title),
+    anyOf: isAnyOf(a),
     subtitle: a.briefing || a.description || "",
     endsAt: a.expiration ? new Date(a.expiration) : null,
     rows: (a.tasks || []).map((t, i) => moTaskRow(t, (a.progress || [])[i], planets)),
@@ -877,14 +889,15 @@ function fullHTML(v, o) {
   const foot = (o.foot || []).map(([val, l]) => `<span><b>${val}</b> ${esc(l)}</span>`).join("");
   return `${o.title ? `<div class="title">${esc(o.title)}</div>` : ""}
     ${o.subtitle && CFG.briefing === "on" ? `<div class="subtitle">${esc(o.subtitle)}</div>` : ""}
-    <div class="rows">${rowsHTML(o, kb)}</div>
+    ${o.anyOf ? `<div class="anyof">${esc(T.anyOf((o.rows || []).length))}</div>` : ""}
+    <div class="rows${o.anyOf && (o.rows || []).some(r => r.done) ? " any-met" : ""}">${rowsHTML(o, kb)}</div>
     ${foot ? `<div class="foot">${foot}</div>` : ""}${err}`;
 }
 // Event-Zähler: Hauptzahl groß, weitere Ziele und Statistiken als Zahlenreihe, Status darunter
 function counterHTML(o, kb, err) {
   const h = headline(o);
   const stats = [];
-  (o.rows || []).forEach((r, i) => { if (i !== h.i) stats.push({ v: r.value, l: r.label, k: `${kb}|r${i}` }); });
+  (o.rows || []).forEach((r, i) => { if (i !== h.i || o.anyOf) stats.push({ v: r.value, l: r.label, k: `${kb}|r${i}` }); });
   (o.foot || []).forEach(([v, l], i) => { if (l) stats.push({ v: String(v).replace(/<[^>]*>/g, ""), l, k: `${kb}|f${i}` }); });
   const time = o.status || (o.endsAt ? countdown(o.endsAt, o.endsApprox) : T.running);
   return `<div class="c-badge">${esc(o.badge)}</div>
@@ -902,6 +915,13 @@ function counterHTML(o, kb, err) {
 function headline(o) {
   if (o.quiet) return { value: T.pHeldShort, label: "", pct: null, i: 0, quiet: true };
   const rows = o.rows || [];
+  if (o.anyOf && rows.length) {
+    const done = rows.filter(r => r.done).length;
+    if (done) return { value: T.anyDone, label: T.anyDoneLbl(done, rows.length), pct: 100, i: rows.findIndex(r => r.done) };
+    // noch keine erfüllt: die am weitesten fortgeschrittene Aufgabe zeigen
+    const best = rows.reduce((b, r) => (r.pct ?? -1) > (b.pct ?? -1) ? r : b, rows[0]);
+    return { value: best.pct != null && best.value.includes("/") ? pctFmt(best.pct) : best.value, label: `${best.label} · ${T.anyOf(rows.length)}`, pct: best.pct, i: rows.indexOf(best) };
+  }
   const r = rows.find(r => r.pct != null && !r.done) || rows.find(r => r.pct != null) || rows[0];
   if (!r) return { value: "—", label: "", pct: null, i: -1 };
   return { value: r.pct != null && r.value.includes("/") ? pctFmt(r.pct) : r.value, label: r.label, pct: r.pct, i: rows.indexOf(r) };
@@ -1172,6 +1192,7 @@ function tickerContentHTML() {
       const extra = r.pct != null && String(r.value).includes("/") ? ` (${pctFmt(r.pct)})` : "";
       parts.push(`<span class="tk-stat${r.done ? " done" : ""}">${esc(r.label)}<b data-vk="${kb}|t${i}">${esc(r.value + extra)}</b></span>`);
     });
+    if (o.anyOf) parts.push(`<span class="tk-stat${(o.rows || []).some(r => r.done) ? " done" : ""}">${esc(T.anyOf((o.rows || []).length))}<b>${(o.rows || []).some(r => r.done) ? "✔" : "…"}</b></span>`);
     (o.foot || []).forEach(([v, l]) => { if (l) parts.push(`<span class="tk-stat">${esc(l)}<b>${String(v).replace(/<[^>]*>/g, "")}</b></span>`); });
     const time = o.status || (o.endsAt ? countdown(o.endsAt, o.endsApprox) : "");
     if (time && multi) parts.push(`<span class="tk-stat">${esc(T.remaining)}<b class="mrow-time" data-ends="${o.status || !o.endsAt ? "" : +o.endsAt}">${esc(time)}</b></span>`);
